@@ -283,6 +283,55 @@ Two things that were tried and did not survive:
     prior it learned a cold start's first cloudy week as the site's climate, the
     regression's failure in a new place.
 
+## Chronos-3 on top of the physics
+
+[Chronos-3](https://huggingface.co/amazon/chronos-3-mini) is a pretrained forecasting
+network. It was tried, with no training on this site, in several roles over 367 days from
+24 November 2025, forecasting the rest of the day hour by hour. The ways of using it were
+chosen on alternate weeks; these are the mean errors there for forecasts made at midnight,
+on weather forecast a day before, in daylight hours that were not curtailed:
+
+| forecast                                              | mean hourly error |
+| ----------------------------------------------------- | ----------------: |
+| the site's output history alone                       |           2,085 W |
+| Soular                                                |           1,573 W |
+| Soular plus its average miss at each hour for 28 days |           1,522 W |
+| Chronos-3 given Soular's forecast                     |           1,527 W |
+| Chronos-3 given only history and the weather forecast |           1,532 W |
+| **Chronos-3 forecasting Soular's error**              |       **1,424 W** |
+
+Given only the weather it matches Soular without knowing the panels or the shading. But
+forecasting the error is clearly best, as it starts out right and only has to find what is
+left. On the weeks not used to choose, that cut the error by 7.7% (95% range 3.6% to 12.4%).
+
+What ships forecasts the error of the physics itself, without the weather correction in
+between, which did as well and leaves nothing to store. It was replayed as Home Assistant
+runs it, from hourly statistics and the weather of the time, over 396 days to 24 December
+2026\. The cut in mean error against the weather correction, with its 95% range:
+
+| day ahead | made at midnight    | made at noon         |
+| --------- | ------------------- | -------------------- |
+| today     | 10.3% (7.7 to 13.1) | 15.6% (11.9 to 19.3) |
+| 1         | 7.9% (5.8 to 10.3)  | 8.4% (6.0 to 11.2)   |
+| 2         | 4.9% (2.5 to 7.4)   | 5.2% (2.7 to 7.8)    |
+| 3         | 7.4% (4.4 to 10.5)  | 7.6% (4.5 to 10.8)   |
+| 4         | 5.8% (3.4 to 8.3)   | 5.5% (3.2 to 8.0)    |
+| 5         | 5.1% (2.6 to 7.6)   | 5.1% (2.6 to 7.6)    |
+| 6         | 3.4% (1.3 to 5.8)   | 3.4% (1.2 to 5.9)    |
+| 7         | 0.7% (−2.1 to 3.7)  | 0.9% (−1.9 to 3.9)   |
+
+So it is used for seven days. The last four weeks came after everything here was chosen,
+and are too short to be sure of on their own: 6.6% at midnight (−2.4 to 18.7) and 13.1% at
+noon (4.3 to 22.8).
+
+It improves typical hours more than bad ones. RMSE, which large misses dominate, fell 3% at
+midnight and 10% at noon for the same day, and hardly moved further ahead. Both sides use a
+shading map built from much of the same year. The day-0 weather here is the latest run for
+each hour, a little fresher than a live forecast has, which helps both sides alike.
+
+Scaling the rest of the day by the last hour's miss, without a network, was also tried: it
+cut the error by about 10% at noon and made it worse at nine in the morning.
+
 ## Caveats
 
 - **Lead time is conservative.** The archive resolves runs to whole days and the

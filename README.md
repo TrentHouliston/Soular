@@ -28,7 +28,9 @@ because it is the headline.
 
 Soular does its own Perez transposition, applies a measured graded transmittance map that
 also carries each array's measured clear-sky efficiency, and corrects the weather forecast's
-cloudiness bias against your measured output. That is all it does, on purpose.
+cloudiness bias against your measured output. Optionally, a pretrained model
+([Chronos-3](docs/configuration.md#chronos-3)) does that last part instead, cutting a further
+10 to 16% off the same day's average hourly error. That is all it does, on purpose.
 Earlier versions also blended in a satellite nowcast and published a P10/P90 band from the
 weather ensemble. Neither earned its keep: the nowcast helped the first two hours and nothing
 after, and the band could never be checked against reality, because Open-Meteo keeps no

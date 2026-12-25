@@ -17,14 +17,15 @@ real cost; the README explains what it buys and what the lighter alternative is.
 
 The site holds everything shared between roof planes.
 
-| Field                       | Meaning                                                                                                                                                                                                                                                                        |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Name**                    | Prefixes every array's device and entity names.                                                                                                                                                                                                                                |
-| **Latitude / Longitude**    | Decimal degrees, north and east positive. Defaults to Home Assistant's own location.                                                                                                                                                                                           |
-| **Elevation**               | Metres above sea level. Only weakly affects the clear-sky model — being out by fifty metres does not matter.                                                                                                                                                                   |
-| **Ground surface**          | Sets the reflectance used for the ground-reflected component. Grass, the default, is 0.20.                                                                                                                                                                                     |
-| **Inverter AC limit**       | Optional, and **leave it empty unless your inverter actually clips.** A limit set too low truncates the forecast at exactly the sunniest part of the day, and because the weather correction will then try to compensate, the damage spreads to hours that were never clipped. |
-| **Battery state of charge** | Optional. A full battery curtails the array at midday. Telling Soular about it keeps those samples out of the calibration.                                                                                                                                                     |
+| Field                                   | Meaning                                                                                                                                                                                                                                                                        |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Name**                                | Prefixes every array's device and entity names.                                                                                                                                                                                                                                |
+| **Latitude / Longitude**                | Decimal degrees, north and east positive. Defaults to Home Assistant's own location.                                                                                                                                                                                           |
+| **Elevation**                           | Metres above sea level. Only weakly affects the clear-sky model — being out by fifty metres does not matter.                                                                                                                                                                   |
+| **Ground surface**                      | Sets the reflectance used for the ground-reflected component. Grass, the default, is 0.20.                                                                                                                                                                                     |
+| **Inverter AC limit**                   | Optional, and **leave it empty unless your inverter actually clips.** A limit set too low truncates the forecast at exactly the sunniest part of the day, and because the weather correction will then try to compensate, the damage spreads to hours that were never clipped. |
+| **Battery state of charge**             | Optional. A full battery curtails the array at midday. Telling Soular about it keeps those samples out of the calibration.                                                                                                                                                     |
+| **Correct the forecast with Chronos-3** | Optional, off by default. A pretrained model that learns how far off the forecast has recently been. See [below](#chronos-3).                                                                                                                                                  |
 
 You can come back to any of these later: **Devices & services → Soular →
 Configure**. The one thing that cannot change is the location. A site that moves
@@ -86,6 +87,33 @@ How efficient the panels themselves are is a different question, and it is not
 learned here: see the shading file below. Without a power sensor the forecast
 runs on the weather as forecast, which is what every other solar forecast
 integration does.
+
+### Chronos-3
+
+[Chronos-3](https://huggingface.co/amazon/chronos-3-mini) is a forecasting model from
+Amazon that has already learned what many thousands of series tend to do. Turn it on in
+the site's settings, and Soular uses it to forecast its own error: each hour, it looks at
+the last four weeks of how far off the forecast was, beside the weather that was forecast,
+and corrects the week ahead.
+
+It replaces the weather correction described above for those seven days. Replayed over a
+year at the reference site, it cut the average hourly error by a further 10% for a
+forecast made at midnight and 16% for one made at noon, when it can see how the morning
+went. The gain shrinks to about 3% by the sixth day. It makes typical hours better more
+than it prevents the occasional large miss.
+
+- **It needs a measured-power sensor** on at least one array, with a few days of hourly
+    statistics in Home Assistant. Four weeks is best, and Home Assistant keeps those for
+    good, so an existing sensor usually has them already.
+- **It downloads 93 MB once**, from huggingface.co into `.cache/soular/` in your
+    configuration folder, and removes it again when no site uses it.
+- **It runs inside Home Assistant.** Your readings stay there. A run takes about two
+    seconds on a small PC and longer on a Raspberry Pi, up to three times an hour.
+- **It is never required.** Until it has downloaded, or if anything goes wrong, the
+    forecast uses the weather correction as it would without it.
+
+To see what it is doing, **Download diagnostics** reports its status, and the **Weather
+correction** diagnostic shows the correction applied right now, whichever made it.
 
 ### Shading files
 

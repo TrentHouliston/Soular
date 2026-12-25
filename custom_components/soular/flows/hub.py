@@ -16,6 +16,7 @@ import voluptuous as vol
 from custom_components.soular.const import (
     CONF_ALBEDO,
     CONF_BATTERY_SOC_SENSOR,
+    CONF_CHRONOS,
     CONF_ELEVATION,
     CONF_GROUND_TYPE,
     CONF_INVERTER_AC_LIMIT,
@@ -63,6 +64,9 @@ def site_schema(
             vol.Optional(CONF_BATTERY_SOC_SENSOR): selector.EntitySelector(
                 selector.EntitySelectorConfig(domain="sensor", device_class="battery")
             ),
+            # Off by default: it is a large download, and does nothing without a
+            # measured-power sensor on an array.
+            vol.Optional(CONF_CHRONOS, default=False): selector.BooleanSelector(),
         }
     )
 

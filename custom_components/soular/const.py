@@ -32,6 +32,9 @@ CONF_POWER_SENSOR: Final = "power_sensor"
 # has rules that need no configuration at all.
 CONF_BATTERY_SOC_SENSOR: Final = "battery_soc_sensor"
 
+# Whether to correct the forecast with Chronos-3, which needs a 93 MB download.
+CONF_CHRONOS: Final = "chronos"
+
 # Ground reflectance presets. The incumbent integration hardcodes 0.2 for everyone;
 # exposing the choice matters most for steep tilts and snowy or bright surroundings.
 GROUND_TYPE_ALBEDO: Final[dict[str, float]] = {

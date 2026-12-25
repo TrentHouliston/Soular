@@ -1,0 +1,156 @@
+"""Correcting the physics with Chronos-3: what it is shown, and what is done with the answer."""
+
+from typing import Any
+from unittest.mock import patch
+
+import numpy as np
+import pytest
+
+from custom_components.soular.core.network import LEVELS, Weights
+from custom_components.soular.core.residual import (
+    CONTEXT_HOURS,
+    MAX_FACTOR,
+    MAX_HOURS,
+    STEPS_PER_HOUR,
+    Correction,
+    Hours,
+    correct,
+)
+from custom_components.soular.core.types import FloatArray
+
+HOUR = 3600
+AHEAD = 48
+CAPACITY = 6000.0
+ORIGIN = CONTEXT_HOURS + 24
+WEIGHTS: Any = Weights  # Never read: the network is replaced in every test here.
+
+
+def hours(measured: float = 0.8, *, unknown: slice | None = None, ahead: int = AHEAD) -> Hours:
+    """Return a month of identical days that produced ``measured`` of the physics, and two days ahead."""
+    count = ORIGIN + ahead
+    shape = np.clip(np.sin((np.arange(count) % 24 - 6) / 12 * np.pi), 0.0, None)
+    shape[shape < 1e-9] = 0.0
+    physics = 5000.0 * shape
+    output = measured * physics
+    output[ORIGIN:] = np.nan
+    if unknown is not None:
+        output[unknown] = np.nan
+    return Hours(
+        starts=np.arange(count, dtype=np.int64) * HOUR,
+        physics_w=physics,
+        ghi=1000.0 * shape,
+        dhi=200.0 * shape,
+        temperature=np.full(count, 20.0),
+        clearness=np.ones(count),
+        dark=shape == 0.0,
+        measured_w=output,
+    )
+
+
+class Network:
+    """Stands in for the network, answering with a fixed error and remembering what it was shown."""
+
+    def __init__(self, error: float | FloatArray) -> None:
+        """Answer ``error`` watts at every level and step."""
+        self.error = error
+        self.past = np.empty(0)
+        self.future = np.empty(0)
+
+    def __call__(self, _weights: Weights, past: FloatArray, future: FloatArray) -> FloatArray:
+        """Record the question and give the answer."""
+        self.past, self.future = past, future
+        return np.broadcast_to(np.asarray(self.error, dtype=float), (len(LEVELS), future.shape[1])).copy()
+
+
+def ask(network: Network, given: Hours, origin: int = ORIGIN) -> FloatArray | None:
+    """Correct ``given`` with a stand-in network."""
+    with patch("custom_components.soular.core.residual.forecast_quantiles", network):
+        return correct(WEIGHTS, given, origin, CAPACITY)
+
+
+def test_no_expected_error_leaves_the_physics_alone() -> None:
+    """The correction is right by default, not something to earn."""
+    factors = ask(Network(0.0), hours())
+    assert factors is not None
+    np.testing.assert_allclose(factors, np.ones(AHEAD))
+
+
+def test_the_network_is_shown_the_error_and_what_was_forecast() -> None:
+    """Its series is measured less physics; the physics and the weather are known ahead, and the error is not."""
+    given = hours(0.8)
+    network = Network(0.0)
+    ask(network, given)
+    assert network.past.shape == (6, CONTEXT_HOURS * STEPS_PER_HOUR)
+    assert network.future.shape == (6, AHEAD * STEPS_PER_HOUR)
+    recent = slice(ORIGIN - CONTEXT_HOURS, ORIGIN)
+    np.testing.assert_allclose(network.past[0, ::STEPS_PER_HOUR], -0.2 * given.physics_w[recent], atol=1e-9)
+    assert np.isnan(network.future[0]).all()
+    assert np.isfinite(network.future[1:]).all()
+    np.testing.assert_allclose(network.future[1, ::STEPS_PER_HOUR], given.physics_w[ORIGIN:])
+
+
+def test_an_expected_shortfall_lowers_the_forecast() -> None:
+    """A thousand watts less at a five kilowatt noon is a fifth off."""
+    factors = ask(Network(-1000.0), hours())
+    assert factors is not None
+    assert factors[12] == pytest.approx(0.8)
+
+
+def test_unknown_hours_stay_unknown_except_at_night() -> None:
+    """A curtailed hour is not shown as a zero, and a dark one needs no reading."""
+    network = Network(0.0)
+    ask(network, hours(unknown=slice(ORIGIN - 24, ORIGIN)))
+    last_day = network.past[0, -24 * STEPS_PER_HOUR :: STEPS_PER_HOUR]
+    dark = hours().dark[ORIGIN - 24 : ORIGIN]
+    np.testing.assert_array_equal(np.isnan(last_day), ~dark)
+
+
+@pytest.mark.parametrize(
+    ("given", "origin"),
+    [
+        pytest.param(hours(), 24, id="new-install"),
+        pytest.param(hours(unknown=slice(0, ORIGIN)), ORIGIN, id="nothing-measured"),
+        pytest.param(hours(), ORIGIN + AHEAD, id="nothing-ahead"),
+    ],
+)
+def test_too_little_to_go_on_gives_nothing(given: Hours, origin: int) -> None:
+    """Without a few days of daylight the network is not asked."""
+    assert ask(Network(0.0), given, origin) is None
+
+
+def test_it_stops_after_a_week() -> None:
+    """Further out it did not help, so those hours are left to the weather correction."""
+    factors = ask(Network(0.0), hours(ahead=MAX_HOURS + 48))
+    assert factors is not None
+    assert factors.size == MAX_HOURS
+
+
+def test_the_output_stays_possible() -> None:
+    """However wild the answer, production is never negative nor more than the physics or the past allow."""
+    low, high = ask(Network(-1e6), hours()), ask(Network(1e6), hours())
+    assert low is not None
+    assert high is not None
+    assert low.min() == 0.0
+    noon = 12
+    assert low[noon] == 0.0
+    assert high[noon] == pytest.approx(1.0)
+    assert high.max() <= MAX_FACTOR
+
+
+def test_a_correction_is_smooth_and_only_covers_its_hours() -> None:
+    """It runs between the middles of the hours, and other times keep what they would have had."""
+    correction = Correction()
+    correction.update(np.array([10, 11], dtype=np.int64) * HOUR, np.array([1.0, 0.5]))
+    times = (np.array([9.5, 10.5, 11.0, 11.5, 12.5]) * HOUR).astype("datetime64[s]")
+    np.testing.assert_allclose(correction.scale(times, np.full(5, 0.9)), [0.9, 1.0, 0.75, 0.5, 0.9])
+
+
+def test_hours_that_have_passed_keep_their_factor() -> None:
+    """A later forecast replaces what is ahead of it and leaves the morning as it was."""
+    correction = Correction()
+    correction.update(np.arange(0, 4, dtype=np.int64) * HOUR, np.full(4, 0.5))
+    correction.update(np.arange(2, 6, dtype=np.int64) * HOUR, np.full(4, 0.8))
+    times = (np.array([0.5, 1.5, 2.5, 5.5]) * HOUR).astype("datetime64[s]")
+    np.testing.assert_allclose(correction.scale(times, np.ones(4)), [0.5, 0.5, 0.8, 0.8])
+    correction.update(np.array([100], dtype=np.int64) * HOUR, np.ones(1))
+    assert len(correction) == 1

@@ -6,6 +6,7 @@
         "description": "Where your panels are. Arrays are added afterwards, one per roof plane.",
         "data": {
           "battery_soc_sensor": "Battery state of charge",
+          "chronos": "Correct the forecast with Chronos-3",
           "elevation": "Elevation",
           "ground_type": "Ground surface",
           "inverter_ac_limit": "Inverter AC limit",
@@ -15,6 +16,7 @@
         },
         "data_description": {
           "battery_soc_sensor": "Optional. A full battery curtails the array at the sunniest part of the day; telling Soular about it keeps those samples out of the calibration.",
+          "chronos": "Optional. A pretrained forecasting model from Amazon learns how far off your forecast has recently been, and is usually more accurate. Needs a measured-power sensor on your arrays, and downloads 93 MB once. Your readings stay in Home Assistant.",
           "elevation": "Metres above sea level. Only weakly affects the clear-sky model.",
           "ground_type": "What surrounds the array. Sets the ground reflectance used for the reflected component of plane-of-array irradiance.",
           "inverter_ac_limit": "Leave empty unless your inverter actually clips. A limit set too low truncates the forecast at the sunniest part of the day.",
@@ -28,6 +30,7 @@
         "description": "Changing any of these rebuilds the forecast. The site cannot be moved to a different location; remove it and add a new one instead.",
         "data": {
           "battery_soc_sensor": "Battery state of charge",
+          "chronos": "Correct the forecast with Chronos-3",
           "elevation": "Elevation",
           "ground_type": "Ground surface",
           "inverter_ac_limit": "Inverter AC limit",
@@ -37,6 +40,7 @@
         },
         "data_description": {
           "battery_soc_sensor": "Optional. A full battery curtails the array at the sunniest part of the day; telling Soular about it keeps those samples out of the calibration.",
+          "chronos": "Optional. A pretrained forecasting model from Amazon learns how far off your forecast has recently been, and is usually more accurate. Needs a measured-power sensor on your arrays, and downloads 93 MB once. Your readings stay in Home Assistant.",
           "elevation": "Metres above sea level. Only weakly affects the clear-sky model.",
           "ground_type": "What surrounds the array. Sets the ground reflectance used for the reflected component of plane-of-array irradiance.",
           "inverter_ac_limit": "Leave empty unless your inverter actually clips. A limit set too low truncates the forecast at the sunniest part of the day.",

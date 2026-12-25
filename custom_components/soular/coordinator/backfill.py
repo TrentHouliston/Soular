@@ -15,7 +15,7 @@ the recorder converts kW to W on the way out.
 from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta
 import logging
-from typing import Any
+from typing import Any, Literal
 
 from homeassistant.core import HomeAssistant
 import numpy as np
@@ -43,8 +43,13 @@ async def async_read_history(
     entity_ids: set[str],
     start: datetime,
     end: datetime,
+    *,
+    period: Literal["5minute", "hour"] = "5minute",
+    value: Literal["mean", "max"] = "mean",
 ) -> dict[str, Series]:
-    """Read five-minute means from the recorder, keyed by period start in epoch seconds.
+    """Read statistics from the recorder, keyed by period start in epoch seconds.
+
+    Five-minute ones only reach back about ten days; hourly ones are kept for good.
 
     Returns nothing, rather than raising, when the recorder is not running: the
     backfill is a head start, never a requirement.
@@ -56,18 +61,18 @@ async def async_read_history(
     from homeassistant.helpers.recorder import get_instance  # noqa: PLC0415
 
     rows: dict[str, list[Any]] = await get_instance(hass).async_add_executor_job(
-        statistics_during_period, hass, start, end, entity_ids, "5minute", {"power": "W"}, {"mean"}
+        statistics_during_period, hass, start, end, entity_ids, period, {"power": "W"}, {value}
     )
     out: dict[str, Series] = {}
     for entity_id, points in rows.items():
         series: Series = {}
         for point in points:
-            mean = point.get("mean")
-            if mean is None:
+            found = point.get(value)
+            if found is None:
                 continue
             stamp = point["start"]
             seconds = int(stamp.timestamp()) if isinstance(stamp, datetime) else int(stamp)
-            series[seconds] = float(mean)
+            series[seconds] = float(found)
         out[entity_id] = series
     return out
 
