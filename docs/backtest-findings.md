@@ -317,12 +317,12 @@ runs it, from hourly statistics and the weather of the time, over 396 days to 24
 | 3         | 7.4% (4.4 to 10.5)  | 7.6% (4.5 to 10.8)   |
 | 4         | 5.8% (3.4 to 8.3)   | 5.5% (3.2 to 8.0)    |
 | 5         | 5.1% (2.6 to 7.6)   | 5.1% (2.6 to 7.6)    |
-| 6         | 3.4% (1.3 to 5.8)   | 3.4% (1.2 to 5.9)    |
+| 6         | 3.3% (1.2 to 5.7)   | 3.4% (1.2 to 5.9)    |
 | 7         | 0.7% (−2.1 to 3.7)  | 0.9% (−1.9 to 3.9)   |
 
-So it is used for seven days. The last four weeks came after everything here was chosen,
-and are too short to be sure of on their own: 6.6% at midnight (−2.4 to 18.7) and 13.1% at
-noon (4.3 to 22.8).
+So it is used for seven days; the last row is from before that limit. The last four weeks came after everything here was chosen,
+and are too short to be sure of on their own: 6.4% at midnight (−2.8 to 18.7) and 12.9% at
+noon (4.1 to 22.3).
 
 It improves typical hours more than bad ones. RMSE, which large misses dominate, fell 3% at
 midnight and 10% at noon for the same day, and hardly moved further ahead. Both sides use a
