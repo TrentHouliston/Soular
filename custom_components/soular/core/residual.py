@@ -19,6 +19,10 @@ time. A restart, a new shading map or a new array has no old state to fight.
 battery, a missing reading or an array switched off are left unknown, which the
 network handles, rather than shown to it as cloud.
 
+**The same answer says how sure it is.** The network gives a whole range of
+possible outputs for every hour, so its tenth and ninetieth percentiles are that
+hour's P10 and P90, wide where the sky is in doubt and narrow where it is not.
+
 ``docs/backtest-findings.md`` has the measurements.
 """
 
@@ -47,9 +51,16 @@ MIN_LIT_HOURS = 30
 MIN_PHYSICS_FRACTION = 0.01
 MAX_FACTOR = 3.0
 
+# Hours do not all go badly at once, so a total is surer than its hours: added up,
+# their P10s and P90s reach too far from the expected total. Kept to these shares
+# of the distance, about 10% of days fall outside on each side over a year.
+TOTAL_LOW_SHARE = 0.9
+TOTAL_HIGH_SHARE = 0.7
+
 _EDGES = np.concatenate([[0.0], LEVELS, [1.0]])
 # The share of outcomes nearest to each level, which averages the levels into an expected value.
 _SHARES = (_EDGES[2:] - _EDGES[:-2]) / (_EDGES[2:] - _EDGES[:-2]).sum()
+_LOW, _HIGH = (int(np.abs(LEVELS - level).argmin()) for level in (0.1, 0.9))
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,7 +80,10 @@ class Hours:
 
 
 def correct(weights: Weights, hours: Hours, origin: int, capacity_w: float) -> FloatArray | None:
-    """Return a factor for the physics in each hour from ``origin`` on, or nothing with too little history."""
+    """Return factors for the physics in each hour from ``origin`` on, or nothing with too little history.
+
+    One row each for the expected output, its P10 and its P90.
+    """
     first = max(origin - CONTEXT_HOURS, 0)
     last = min(len(hours.starts), origin + MAX_HOURS)
     known = np.where(hours.dark, 0.0, hours.measured_w)[first:origin]
@@ -86,8 +100,9 @@ def correct(weights: Weights, hours: Hours, origin: int, capacity_w: float) -> F
 
     # Each level is a possible output, so each is kept to what the array can do before they are averaged.
     ceiling = max(float(np.nanmax(known)), float(physics.max()))
-    output = _SHARES @ np.clip(levels + hours.physics_w[origin:last], 0.0, ceiling)
-    return _factors(output, hours.physics_w[origin:last], capacity_w)
+    possible = np.clip(levels + hours.physics_w[origin:last], 0.0, ceiling)
+    outputs = (_SHARES @ possible, possible[_LOW], possible[_HIGH])
+    return np.stack([_factors(output, hours.physics_w[origin:last], capacity_w) for output in outputs])
 
 
 def _factors(output_w: FloatArray, physics_w: FloatArray, capacity_w: float) -> FloatArray:
@@ -100,41 +115,77 @@ def _factors(output_w: FloatArray, physics_w: FloatArray, capacity_w: float) -> 
 
 
 class Correction:
-    """The factor at each instant, from the latest forecast that was made before it.
+    """The factors at each instant, from the latest forecast that was made before it.
 
-    What has passed keeps the factor it was last forecast with, so a new
+    What has passed keeps the factors it was last forecast with, so a new
     correction never revises the elapsed part of today.
     """
 
     def __init__(self) -> None:
         """Start with nothing covered."""
-        # Epoch seconds, ascending, and the factor at each. In between it runs straight.
+        # Epoch seconds, ascending, and the factors at each, in the rows of
+        # ``correct``. In between they run straight.
         self._times = np.empty(0, dtype=np.int64)
-        self._factors = np.empty(0)
+        self._factors = np.empty((3, 0))
 
     def update(self, starts: NDArray[np.int64], factors: FloatArray, now: int) -> None:
-        """Take each hour's factor from ``now`` on, which is in the first of the hours."""
+        """Take each hour's factors from ``now`` on, which is in the first of the hours."""
         self.stop(now)
         middles = starts + SECONDS_PER_HOUR // 2
         ahead = np.concatenate([[now], middles[middles > now], [int(starts[-1]) + SECONDS_PER_HOUR - 1]])
         # Between the middles of the hours, so the forecast has no steps in it.
         self._times = np.concatenate([self._times, ahead])
-        self._factors = np.concatenate([self._factors, np.interp(ahead, middles, factors)])
+        self._factors = np.hstack([self._factors, _between(ahead, middles, factors)])
 
     def stop(self, now: int) -> None:
         """Forget everything from ``now`` on, and what is over two days old."""
         if not self._times.size or not self._times[0] < now <= self._times[-1] + 1:
-            self._times, self._factors = np.empty(0, dtype=np.int64), np.empty(0)
+            self._times, self._factors = np.empty(0, dtype=np.int64), np.empty((3, 0))
             return
-        last = float(np.interp(now - 1, self._times, self._factors))
+        last = _between(np.array([now - 1]), self._times, self._factors)
         kept = (self._times < now - 1) & (self._times >= now - 48 * SECONDS_PER_HOUR)
         self._times = np.append(self._times[kept], now - 1)
-        self._factors = np.append(self._factors[kept], last)
+        self._factors = np.hstack([self._factors[:, kept], last])
 
     def scale(self, times: TimeArray, otherwise: FloatArray) -> FloatArray:
         """Return the factor at each instant, or ``otherwise``'s where there is none."""
-        if not self._times.size:
+        seconds, covered = self._covered(times)
+        if not covered.any():
             return otherwise
+        return np.where(covered, np.interp(seconds, self._times, self._factors[0]), otherwise)
+
+    def band(
+        self, times: TimeArray, low: FloatArray, high: FloatArray, *, total: bool = False
+    ) -> tuple[FloatArray, FloatArray]:
+        """Return P10 and P90 at each instant as multiples of the forecast, or those given where there is none.
+
+        Each hour's are its own. ``total`` asks instead for the ones to add up
+        over a day, which lie nearer to the forecast.
+        """
+        seconds, covered = self._covered(times)
+        if not covered.any():
+            return low, high
+        expected, poor, good = _between(seconds, self._times, self._factors)
+        known = covered & (expected > 0.0)
+        expected = np.where(known, expected, 1.0)
+        shares = (TOTAL_LOW_SHARE, TOTAL_HIGH_SHARE) if total else (1.0, 1.0)
+        # The average can only leave the band where nearly every outcome is the same.
+        below = 1.0 - shares[0] * (1.0 - np.minimum(poor / expected, 1.0))
+        above = 1.0 + shares[1] * (np.maximum(good / expected, 1.0) - 1.0)
+        return np.where(known, below, low), np.where(known, above, high)
+
+    def covers(self, instant: np.datetime64) -> bool:
+        """Return whether there are factors for an instant."""
+        return bool(self._covered(np.array([instant]))[1][0])
+
+    def _covered(self, times: TimeArray) -> tuple[NDArray[np.int64], NDArray[np.bool_]]:
+        """Return the instants in epoch seconds, and which of them there are factors for."""
         seconds = times.astype("datetime64[s]").astype(np.int64)
-        covered = (seconds >= self._times[0]) & (seconds <= self._times[-1])
-        return np.where(covered, np.interp(seconds, self._times, self._factors), otherwise)
+        if not self._times.size:
+            return seconds, np.zeros(seconds.size, dtype=np.bool_)
+        return seconds, (seconds >= self._times[0]) & (seconds <= self._times[-1])
+
+
+def _between(at: NDArray[np.int64], times: NDArray[np.int64], rows: FloatArray) -> FloatArray:
+    """Interpolate each row."""
+    return np.stack([np.interp(at, times, row) for row in rows])

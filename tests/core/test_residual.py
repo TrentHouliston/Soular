@@ -59,7 +59,8 @@ class Network:
     def __call__(self, _weights: Weights, past: FloatArray, future: FloatArray) -> FloatArray:
         """Record the question and give the answer."""
         self.past, self.future = past, future
-        return np.broadcast_to(np.asarray(self.error, dtype=float), (len(LEVELS), future.shape[1])).copy()
+        error = np.asarray(self.error, dtype=float)
+        return np.broadcast_to(error, (len(LEVELS), future.shape[1])).copy()
 
 
 def ask(network: Network, given: Hours, origin: int = ORIGIN) -> FloatArray | None:
@@ -72,7 +73,7 @@ def test_no_expected_error_leaves_the_physics_alone() -> None:
     """The correction is right by default, not something to earn."""
     factors = ask(Network(0.0), hours())
     assert factors is not None
-    np.testing.assert_allclose(factors, np.ones(AHEAD))
+    np.testing.assert_allclose(factors, np.ones((3, AHEAD)))
 
 
 def test_the_network_is_shown_the_error_and_what_was_forecast() -> None:
@@ -93,7 +94,7 @@ def test_an_expected_shortfall_lowers_the_forecast() -> None:
     """A thousand watts less at a five kilowatt noon is a fifth off."""
     factors = ask(Network(-1000.0), hours())
     assert factors is not None
-    assert factors[12] == pytest.approx(0.8)
+    assert factors[0, 12] == pytest.approx(0.8)
 
 
 def test_unknown_hours_stay_unknown_except_at_night() -> None:
@@ -122,7 +123,7 @@ def test_it_stops_after_a_week() -> None:
     """Further out it did not help, so those hours are left to the weather correction."""
     factors = ask(Network(0.0), hours(ahead=MAX_HOURS + 48))
     assert factors is not None
-    assert factors.size == MAX_HOURS
+    assert factors.shape == (3, MAX_HOURS)
 
 
 def test_the_output_stays_possible() -> None:
@@ -132,9 +133,22 @@ def test_the_output_stays_possible() -> None:
     assert high is not None
     assert low.min() == 0.0
     noon = 12
-    assert low[noon] == 0.0
-    assert high[noon] == pytest.approx(1.0)
+    assert low[0, noon] == 0.0
+    assert high[0, noon] == pytest.approx(1.0)
     assert high.max() <= MAX_FACTOR
+
+
+def test_the_range_of_answers_is_the_band() -> None:
+    """The tenth and ninetieth percentiles are the P10 and P90, either side of the average."""
+    factors = ask(Network(-2000.0 * (1.0 - LEVELS[:, None])), hours())
+    assert factors is not None
+    np.testing.assert_allclose(factors[:, 12], [0.8, 0.64, 0.96], atol=0.005)
+
+
+def rows(expected: Any, low: float = 0.5, high: float = 1.4) -> FloatArray:
+    """Return factors whose P10 and P90 are these multiples of the expected ones."""
+    middle = np.asarray(expected, dtype=float)
+    return np.stack([middle, middle * low, middle * high])
 
 
 def at(*clock: float) -> TimeArray:
@@ -145,7 +159,7 @@ def at(*clock: float) -> TimeArray:
 def test_a_correction_is_smooth_and_only_covers_its_hours() -> None:
     """It runs between the middles of the hours, and other times keep what they would have had."""
     correction = Correction()
-    correction.update(np.array([10, 11], dtype=np.int64) * HOUR, np.array([1.0, 0.5]), 10 * HOUR)
+    correction.update(np.array([10, 11], dtype=np.int64) * HOUR, rows([1.0, 0.5]), 10 * HOUR)
     np.testing.assert_allclose(
         correction.scale(at(9.5, 10.5, 11.0, 11.5, 12.5), np.full(5, 0.9)), [0.9, 1.0, 0.75, 0.5, 0.9]
     )
@@ -155,10 +169,10 @@ def test_a_correction_is_smooth_and_only_covers_its_hours() -> None:
 def test_what_has_passed_is_never_revised(now: float) -> None:
     """A new correction applies from now on, and leaves every moment before that exactly as it was."""
     correction = Correction()
-    correction.update(np.arange(0, 6, dtype=np.int64) * HOUR, np.linspace(0.4, 0.9, 6), 0)
+    correction.update(np.arange(0, 6, dtype=np.int64) * HOUR, rows(np.linspace(0.4, 0.9, 6)), 0)
     passed, ahead = at(*np.arange(0.0, now, 0.05).tolist()), at(now, 3.0, 5.0, 7.5)
     before = correction.scale(passed, np.ones(passed.size))
-    correction.update(np.arange(2, 8, dtype=np.int64) * HOUR, np.full(6, 0.2), int(now * HOUR))
+    correction.update(np.arange(2, 8, dtype=np.int64) * HOUR, rows(np.full(6, 0.2)), int(now * HOUR))
     np.testing.assert_allclose(correction.scale(passed, np.ones(passed.size)), before, atol=1e-9)
     np.testing.assert_allclose(correction.scale(ahead, np.ones(ahead.size)), np.full(ahead.size, 0.2))
 
@@ -166,8 +180,35 @@ def test_what_has_passed_is_never_revised(now: float) -> None:
 def test_stopping_leaves_the_past_and_nothing_ahead() -> None:
     """An outdated correction still says how today went so far."""
     correction = Correction()
-    correction.update(np.arange(0, 6, dtype=np.int64) * HOUR, np.full(6, 0.5), 0)
+    correction.update(np.arange(0, 6, dtype=np.int64) * HOUR, rows(np.full(6, 0.5)), 0)
     correction.stop(2 * HOUR)
     np.testing.assert_allclose(correction.scale(at(1.0, 1.9, 2.0, 4.0), np.ones(4)), [0.5, 0.5, 1.0, 1.0])
     correction.stop(5 * HOUR)
     np.testing.assert_allclose(correction.scale(at(1.0), np.ones(1)), [1.0])
+
+
+def test_the_band_is_a_multiple_of_the_forecast_where_there_is_one() -> None:
+    """Each hour has its own, a total lies nearer to the forecast, and other times keep what they had."""
+    correction = Correction()
+    given = np.full(3, 0.7), np.full(3, 1.2)
+    times = at(1.0, 3.0, 9.0)
+    np.testing.assert_allclose(correction.band(times, *given), given)
+    correction.update(np.arange(0, 6, dtype=np.int64) * HOUR, rows(np.full(6, 0.8)), 0)
+    low, high = correction.band(times, *given)
+    np.testing.assert_allclose(low, [0.5, 0.5, 0.7])
+    np.testing.assert_allclose(high, [1.4, 1.4, 1.2])
+    low, high = correction.band(times, *given, total=True)
+    np.testing.assert_allclose(low, [0.55, 0.55, 0.7])
+    np.testing.assert_allclose(high, [1.28, 1.28, 1.2])
+    assert correction.covers(times[1])
+    assert not correction.covers(times[2])
+
+
+def test_the_band_never_crosses_the_forecast() -> None:
+    """Even where nothing is expected, or the average lies outside the percentiles."""
+    correction = Correction()
+    crossed = np.array([[0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 1.2, 1.2], [0.0, 0.0, 0.9, 0.9]])
+    correction.update(np.arange(0, 4, dtype=np.int64) * HOUR, crossed, 0)
+    low, high = correction.band(at(0.5, 3.5), np.full(2, 0.7), np.full(2, 1.2))
+    np.testing.assert_allclose(low, [0.7, 1.0])
+    np.testing.assert_allclose(high, [1.2, 1.0])

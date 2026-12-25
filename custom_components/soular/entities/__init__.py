@@ -66,8 +66,7 @@ class SoularSensorEntityDescription(SensorEntityDescription):
     carries_forecast: bool = False
     # A daily total's distance in days from today, which picks its P10/P90 band.
     lead: int | None = None
-    # A pessimistic or optimistic copy of the power forecast: 0 scales each day
-    # by its P10 ratio, 1 by its P90 ratio.
+    # A pessimistic or optimistic copy of the power forecast: 0 is its P10, 1 its P90.
     bound: int | None = None
 
 

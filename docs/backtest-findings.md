@@ -329,6 +329,39 @@ midnight and 10% at noon for the same day, and hardly moved further ahead. Both 
 shading map built from much of the same year. The day-0 weather here is the latest run for
 each hour, a little fresher than a live forecast has, which helps both sides alike.
 
+### Its own P10 and P90
+
+Chronos-3 answers with a range of outputs for every hour, so its percentiles can serve as
+the band. This sets them against Soular's rolling daily band around the same forecast, over
+the same 396 days. It gives the change in P10/P90 error (pinball loss, which counts both
+bands that miss and bands that are too wide) and the share of outcomes below P10 and above
+P90, for forecasts made at midnight:
+
+| day ahead | hours | outside   | day totals | outside   |
+| --------- | ----- | --------- | ---------- | --------- |
+| today     | −18%  | 13% / 11% | −12%       | 6% / 4%   |
+| 1         | −17%  | 15% / 12% | −15%       | 8% / 8%   |
+| 2         | −14%  | 17% / 14% | −15%       | 10% / 10% |
+| 3         | −16%  | 16% / 12% | −24%       | 8% / 7%   |
+| 4         | −12%  | 16% / 16% | −15%       | 13% / 11% |
+| 5         | −12%  | 16% / 17% | −19%       | 13% / 15% |
+| 6         | −12%  | 16% / 18% | −16%       | 14% / 18% |
+
+Made at noon, the gain for today was 19% for hours and 20% for the total, and about the same
+as above further out. The rolling band scales whole days, so for single hours it was too
+narrow: 15% to 22% fell outside on each side.
+
+Percentiles of hours do not add up to the percentile of a day. Summed as they are, today's
+band was too wide (5% and 1% outside at midnight). So a total keeps 90% of the summed
+distance down to P10 and 70% of that up to P90, one pair for every day ahead. Those were
+rounded from this same record, but fitted on alternate weeks and scored on the others the
+gain was much the same, 14% to 23%. Learning them from the last 60 days did no better.
+
+Soular's own P10, P50 and P90 were also tried as further inputs. They made the forecast
+slightly worse, by 1.5% at midnight and 1.1% at noon.
+
+### Without a network
+
 Scaling the rest of the day by the last hour's miss, without a network, was also tried: it
 cut the error by about 10% at noon and made it worse at nine in the morning.
 

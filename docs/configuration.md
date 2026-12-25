@@ -100,7 +100,8 @@ It replaces the weather correction described above for those seven days. Replaye
 year at the reference site, it cut the average hourly error by a further 10% for a
 forecast made at midnight and 16% for one made at noon, when it can see how the morning
 went. The gain shrinks to about 3% by the sixth day. It makes typical hours better more
-than it prevents the occasional large miss.
+than it prevents the occasional large miss. It also supplies the
+[P10/P90 band](#the-p10p90-band) for those days.
 
 - **It needs a measured-power sensor** on at least one array, with a few days of hourly
     statistics in Home Assistant. Four weeks is best, and Home Assistant keeps those for
@@ -191,6 +192,9 @@ In a year-long replay at the reference site, using only results known before eac
 forecast, 10% of days fell below P10 and 11% above P90, from one to seven days
 ahead.
 
+With [Chronos-3](#chronos-3) turned on, the band comes from that instead for the
+days it covers, as described at the end of this section.
+
 How it works:
 
 - Each midnight Soular keeps the forecast it has just made for the next eight
@@ -212,6 +216,18 @@ at once, so integrating the P10 series over a day gives that day's
 `estimate10`. The band is measured on the arrays' output together and applied to
 each array alike, so the arrays' P10s add up to the site's: one poor day for the
 whole roof, which is what weather does.
+
+**With Chronos-3** the band is its own. It says for each hour how far the output
+could reasonably land either side, so the band is wide under a doubtful sky and
+narrow under a clear one, and it needs no record of past days. Over 396 days at
+the reference site, from today to six days ahead, its P10 and P90 had 11% to 19%
+less error than the band above for single hours, and 12% to 24% less for whole
+days.
+
+The power sensors then carry each hour's own P10 and P90. Those do not add up to
+a day's: hours seldom all go badly at once, so `estimate10` and `estimate90` lie
+nearer to the forecast than the sum of the series does. The eighth day, and any
+time without Chronos-3, uses the band above.
 
 ## Wiring it up
 

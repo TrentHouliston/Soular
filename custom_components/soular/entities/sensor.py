@@ -10,7 +10,6 @@ from homeassistant.util import dt as dt_util
 import numpy as np
 
 from custom_components.soular.coordinator.coordinator import SoularCoordinator
-from custom_components.soular.core.band import scale_by_day
 from custom_components.soular.core.series import power_at
 from custom_components.soular.core.types import FloatArray, TimeArray
 from custom_components.soular.entities import (
@@ -98,8 +97,7 @@ class SoularForecastSensor(SoularSensorBase):
         bound = self.entity_description.bound
         if bound is None:
             return result.times, power
-        ratios = tuple(b.high if bound else b.low for b in self.coordinator.band_bounds)
-        return result.times, power * scale_by_day(result.times, local_window(result.times).midnights, ratios)
+        return result.times, power * self.coordinator.band_at(result.times, local_window(result.times).midnights)[bound]
 
     @property
     def available(self) -> bool:
@@ -157,21 +155,26 @@ class SoularForecastSensor(SoularSensorBase):
     def _band_attributes(self) -> dict[str, Any] | None:
         """Attach a daily total's P10 and P90, as Solcast names them.
 
-        The ratios are measured on the sensed arrays together and applied to
+        The band is worked out for the sensed arrays together and applied to
         each array alike, so the arrays' bounds add up to the site's: one poor
         day for the whole roof, which is what weather does.
         """
         lead = self.entity_description.lead
-        if lead is None:
+        series = self._series
+        if lead is None or series is None:
             return None
-        value = self.native_value
-        if not isinstance(value, float):
+        times, power = series
+        window = local_window(times)
+        low, high = (
+            self.entity_description.value(times, power * ratio, window)
+            for ratio in self.coordinator.band_at(times, window.midnights, total=True)
+        )
+        if not isinstance(low, float) or not isinstance(high, float):
             return None
-        bounds = self.coordinator.band_bounds[lead]
         return {
-            "estimate10": round(value * bounds.low, 2),
-            "estimate90": round(value * bounds.high, 2),
-            "band_calibrated": bounds.calibrated,
+            "estimate10": round(low, 2),
+            "estimate90": round(high, 2),
+            "band_calibrated": self.coordinator.band_calibrated(lead, window.midnights),
         }
 
 

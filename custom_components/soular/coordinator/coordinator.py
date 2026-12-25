@@ -27,12 +27,13 @@ from custom_components.soular.coordinator.backfill import (
     replay,
 )
 from custom_components.soular.coordinator.hours import build_hours
-from custom_components.soular.core.band import BAND_LEADS, BandTracker, Bounds, hourly_snapshot
+from custom_components.soular.core.band import BAND_LEADS, BandTracker, Bounds, hourly_snapshot, scale_by_day
 from custom_components.soular.core.mask import CURTAILMENT_SOC_PCT, outage
 from custom_components.soular.core.network import Weights
 from custom_components.soular.core.nwp import weather_from_hourly
 from custom_components.soular.core.pipeline import ArrayForecast, ForecastResult, SystemSpec, build_time_grid, forecast
 from custom_components.soular.core.residual import CONTEXT_DAYS, SECONDS_PER_HOUR, Correction, correct
+from custom_components.soular.core.types import FloatArray, TimeArray
 from custom_components.soular.core.weather_bias import WeatherBias
 from custom_components.soular.model import ModelDownloadError, async_ensure_model, model_path
 from custom_components.soular.sources.open_meteo import PAST_DAYS, HourlyWeather, OpenMeteoError, fetch
@@ -100,8 +101,25 @@ class SoularCoordinator(DataUpdateCoordinator[ForecastResult]):
 
     @property
     def band_bounds(self) -> tuple[Bounds, ...]:
-        """The P10/P90 band for today and each day after, as ratios to the forecast."""
+        """The P10/P90 band from the site's daily record, for today and each day after, as ratios to the forecast."""
         return self._bounds
+
+    def band_at(
+        self, times: TimeArray, midnights: tuple[np.datetime64, ...], *, total: bool = False
+    ) -> tuple[FloatArray, FloatArray]:
+        """Return P10 and P90 at each instant, as multiples of the forecast.
+
+        Chronos-3's own where it corrects the forecast, and the day's ratios
+        elsewhere. ``total`` asks for the ones that add up to a day's P10 and P90.
+        """
+        low = scale_by_day(times, midnights, tuple(bounds.low for bounds in self._bounds))
+        high = scale_by_day(times, midnights, tuple(bounds.high for bounds in self._bounds))
+        return self._correction.band(times, low, high, total=total)
+
+    def band_calibrated(self, lead: int, midnights: tuple[np.datetime64, ...]) -> bool:
+        """Whether a day's P10 and P90 come from this site's own record, by either route."""
+        end_of_day = midnights[lead + 1] - np.timedelta64(1, "s")
+        return self._correction.covers(end_of_day) or self._bounds[lead].calibrated
 
     @property
     def weather_correction_now(self) -> float:
@@ -247,7 +265,7 @@ class SoularCoordinator(DataUpdateCoordinator[ForecastResult]):
         factors = correct(Weights(model_path(self.hass)), hours, origin, capacity)
         if factors is None:
             return False
-        self._correction.update(hours.starts[origin : origin + factors.size], factors, now)
+        self._correction.update(hours.starts[origin : origin + factors.shape[1]], factors, now)
         return True
 
     def _download_model(self, now: datetime) -> None:

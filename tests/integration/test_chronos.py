@@ -135,7 +135,7 @@ async def test_a_failed_download_leaves_nothing_behind(
 
 async def test_it_corrects_the_forecast(hass: HomeAssistant, installed: Path, month: AsyncMock) -> None:
     """The factors it gives are what every array is served with."""
-    with patch(f"{COORDINATOR}.correct", return_value=np.full(MAX_HOURS, 0.5)) as corrected:
+    with patch(f"{COORDINATOR}.correct", return_value=np.full((3, MAX_HOURS), 0.5)) as corrected:
         coordinator = await set_up(hass, site())
     assert coordinator.chronos_status == "working"
     assert coordinator.weather_correction_now == pytest.approx(0.5)
@@ -168,9 +168,34 @@ async def test_the_real_network_runs(hass: HomeAssistant, installed: Path, month
     float(state.state)
 
 
+async def test_its_band_replaces_the_daily_one(hass: HomeAssistant, installed: Path, month: AsyncMock) -> None:
+    """The power sensors carry each hour's P10 and P90, and the daily totals the narrower one of a whole day."""
+    factors = np.repeat([[0.5], [0.2], [0.8]], MAX_HOURS, axis=1)
+    with patch(f"{COORDINATOR}.correct", return_value=factors):
+        await set_up(hass, site())
+
+    def points(suffix: str) -> np.ndarray:
+        state = hass.states.get(EAST_NOW + suffix)
+        assert state is not None
+        # Two days of the seven, which are all after the present.
+        return np.array([point["value"] for point in state.attributes["forecast"]][:200])
+
+    middle = points("")
+    assert middle.max() > 100.0
+    np.testing.assert_allclose(points("_p10"), middle * 0.4, atol=0.2)
+    np.testing.assert_allclose(points("_p90"), middle * 1.6, atol=0.2)
+
+    tomorrow = hass.states.get("sensor.morisset_park_east_estimated_energy_production_tomorrow")
+    assert tomorrow is not None
+    value = float(tomorrow.state)
+    assert tomorrow.attributes["estimate10"] == pytest.approx(value * (1 - 0.9 * 0.6), abs=0.02)
+    assert tomorrow.attributes["estimate90"] == pytest.approx(value * (1 + 0.7 * 0.6), abs=0.02)
+    assert tomorrow.attributes["band_calibrated"] is True
+
+
 async def test_it_runs_once_for_each_hour_and_weather(hass: HomeAssistant, installed: Path, month: AsyncMock) -> None:
     """Every five minutes would be work for the same answer."""
-    with patch(f"{COORDINATOR}.correct", return_value=np.ones(MAX_HOURS)) as corrected:
+    with patch(f"{COORDINATOR}.correct", return_value=np.ones((3, MAX_HOURS))) as corrected:
         coordinator = await set_up(hass, site())
         await coordinator.async_refresh()
         assert corrected.call_count == 1
@@ -264,7 +289,7 @@ async def test_an_old_correction_is_dropped_within_the_hour(
     hass: HomeAssistant, installed: Path, month: AsyncMock
 ) -> None:
     """Even when this hour's run has been and found too little to go on."""
-    with patch(f"{COORDINATOR}.correct", return_value=np.full(MAX_HOURS, 0.5)):
+    with patch(f"{COORDINATOR}.correct", return_value=np.full((3, MAX_HOURS), 0.5)):
         coordinator = await set_up(hass, site())
     assert coordinator.weather_correction_now == pytest.approx(0.5)
     coordinator.chronos_at -= MAX_CORRECTION_AGE + timedelta(minutes=1)
