@@ -88,6 +88,11 @@ async def async_get_config_entry_diagnostics(
             "prior": coordinator.weather_bias.prior,
             "by_forecast_clearness": [round(float(r), 3) for r in coordinator.weather_bias.bin_ratios(today)],
         }
+        diagnostics["chronos"] = {
+            "status": coordinator.chronos_status,
+            "updated_at": coordinator.chronos_at.isoformat() if coordinator.chronos_at else None,
+            "correction_now": round(coordinator.weather_correction_now, 3),
+        }
         diagnostics["band"] = [
             {"lead": lead, "p10": round(b.low, 3), "p90": round(b.high, 3), "samples": b.samples}
             for lead, b in enumerate(coordinator.band_bounds)

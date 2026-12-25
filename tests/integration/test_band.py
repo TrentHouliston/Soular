@@ -68,7 +68,8 @@ async def test_daily_totals_carry_their_band(
         value = float(state.state)
         assert value > 0
         assert state.attributes["estimate10"] == pytest.approx(value * PRIOR[lead][0], abs=0.01)
-        assert state.attributes["estimate90"] == pytest.approx(value * PRIOR[lead][1], abs=0.01)
+        # A shade under the ratio where noon would pass what the inverter can deliver.
+        assert value * PRIOR[lead][1] * 0.99 <= state.attributes["estimate90"] <= value * PRIOR[lead][1] + 0.01
         assert state.attributes["band_calibrated"] is False
 
 

@@ -10,6 +10,7 @@ from homeassistant.helpers.event import async_track_time_interval
 
 from custom_components.soular.const import (
     CONF_BATTERY_SOC_SENSOR,
+    CONF_CHRONOS,
     CONF_POWER_SENSOR,
     SUBENTRY_TYPE_ARRAY,
     SUBENTRY_TYPE_SITE,
@@ -19,6 +20,7 @@ from custom_components.soular.core import band as band_codec
 from custom_components.soular.core.shading import TransmittanceGrid
 from custom_components.soular.entities.device import find_device, site_identifier
 from custom_components.soular.learning.store import SAVE_INTERVAL, build_band_store, build_store, decode, encode
+from custom_components.soular.model import async_remove_unused_model
 from custom_components.soular.system import build_system, load_all_shading, site_name
 
 PLATFORMS: list[Platform] = [Platform.SENSOR]
@@ -78,7 +80,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: SoularConfigEntry) -> bo
         soc_sensor=entry.data.get(CONF_BATTERY_SOC_SENSOR),
         weather_bias=weather_bias,
         band=band,
+        chronos=bool(entry.data.get(CONF_CHRONOS)),
     )
+    if not coordinator.chronos:
+        await async_remove_unused_model(hass)
     entry.runtime_data = SoularRuntimeData(coordinator=coordinator, shading=shading)
 
     # Saved on an interval rather than per sample, and on the way down. Home
@@ -125,3 +130,8 @@ async def async_reload_entry(hass: HomeAssistant, entry: SoularConfigEntry) -> N
 async def async_unload_entry(hass: HomeAssistant, entry: SoularConfigEntry) -> bool:
     """Unload a config entry."""
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: SoularConfigEntry) -> None:
+    """Remove Chronos-3 along with the last site that used it."""
+    await async_remove_unused_model(hass, leaving=entry.entry_id)

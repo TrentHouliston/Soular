@@ -8,6 +8,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.soular.const import (
     CONF_ALBEDO,
+    CONF_CHRONOS,
     CONF_ELEVATION,
     CONF_GROUND_TYPE,
     CONF_INVERTER_AC_LIMIT,
@@ -35,7 +36,7 @@ async def test_user_flow_creates_entry(hass: HomeAssistant) -> None:
 
     assert result.get("type") is FlowResultType.CREATE_ENTRY
     assert result.get("title") == "Morisset Park"
-    assert result.get("data") == {**SITE_INPUT, CONF_ALBEDO: GROUND_TYPE_ALBEDO["grass"]}
+    assert result.get("data") == {**SITE_INPUT, CONF_ALBEDO: GROUND_TYPE_ALBEDO["grass"], CONF_CHRONOS: False}
 
 
 async def test_ground_type_resolves_to_albedo(hass: HomeAssistant) -> None:

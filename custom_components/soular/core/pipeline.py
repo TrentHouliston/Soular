@@ -91,6 +91,20 @@ class ArrayForecast:
 
 
 @dataclass(frozen=True, slots=True)
+class Band:
+    """The P10 and P90 of each array's AC power, by its name.
+
+    ``hourly`` has each instant's own. ``total`` has the ones that add up to a
+    day's, which lie nearer to the forecast.
+    """
+
+    hourly: tuple[Mapping[str, FloatArray], Mapping[str, FloatArray]]
+    total: tuple[Mapping[str, FloatArray], Mapping[str, FloatArray]]
+    # For today and each day after, whether it comes from this site's own record.
+    calibrated: tuple[bool, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class ForecastResult:
     """A complete forecast on one time grid."""
 
@@ -102,6 +116,7 @@ class ForecastResult:
     # today, kept so "energy today" and the energy dashboard cover the whole day;
     # the published forecast and the learner start here.
     now_index: int = 0
+    band: Band | None = None
 
     def array(self, name: str) -> ArrayForecast:
         """Look up one array's forecast by name."""
@@ -233,6 +248,33 @@ def forecast(system: SystemSpec, grid: TimeGrid, weather: WeatherSeries) -> Fore
         ac_power_w=np.asarray(site_ac, dtype=np.float64),
         clearsky=clearsky,
     )
+
+
+def scaled_ac(system: SystemSpec, result: ForecastResult, factor: FloatArray) -> dict[str, FloatArray]:
+    """Return each array's AC power were every array's DC this many times as large.
+
+    Each inverter keeps the efficiency it has in the result, and still delivers
+    no more than its limit. Multiplying AC that is already clipped would get
+    both sides of the limit wrong.
+    """
+    groups: dict[str, list[ArrayForecast]] = {}
+    for array in system.arrays:
+        groups.setdefault(array.inverter, []).append(result.array(array.name))
+
+    scaled: dict[str, FloatArray] = {}
+    for name, entries in groups.items():
+        inverter = system.inverters[name]
+        dc = np.sum([entry.dc_power_w for entry in entries], axis=0)
+        ac = np.sum([entry.ac_power_w for entry in entries], axis=0)
+        accepted = np.minimum(dc, inverter.ac_limit_w / inverter.eta_nom)
+        if inverter.dc_limit_w is not None:
+            accepted = np.minimum(accepted, inverter.dc_limit_w)
+        efficiency = np.divide(ac, accepted, out=np.zeros(dc.size), where=accepted > 0.0)
+        total = np.minimum(dc * factor * efficiency, inverter.ac_limit_w)
+        for entry in entries:
+            share = np.divide(entry.dc_power_w, dc, out=np.zeros(dc.size), where=dc > 0.0)
+            scaled[entry.name] = np.asarray(total * share, dtype=np.float64)
+    return scaled
 
 
 def _distribute_ac(
