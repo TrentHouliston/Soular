@@ -2,7 +2,7 @@
 
 import asyncio
 from collections.abc import Generator
-from datetime import datetime
+from datetime import datetime, timedelta
 import hashlib
 from pathlib import Path
 from typing import Any
@@ -14,13 +14,20 @@ from homeassistant.util import dt as dt_util
 import numpy as np
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
-from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
+from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker, AiohttpClientMockResponse
 
 from custom_components.soular import model
 from custom_components.soular.const import CONF_BATTERY_SOC_SENSOR, CONF_CHRONOS, CONF_POWER_SENSOR
+from custom_components.soular.coordinator.coordinator import MAX_CORRECTION_AGE
 from custom_components.soular.coordinator.hours import build_hours
 from custom_components.soular.core.residual import CONTEXT_DAYS, MAX_HOURS
-from custom_components.soular.model import MODEL_URL, ModelDownloadError, async_ensure_model, model_path
+from custom_components.soular.model import (
+    MODEL_URL,
+    ModelDownloadError,
+    async_ensure_model,
+    async_remove_unused_model,
+    model_path,
+)
 from tests.core.tiny_network import write_tiny_network
 from tests.integration.conftest import ARRAY_DATA, build_entry, synthetic_weather
 
@@ -141,7 +148,7 @@ async def test_it_corrects_the_forecast(hass: HomeAssistant, installed: Path, mo
     assert np.isnan(hours.measured_w[origin:]).all()
 
     halved = coordinator.data
-    coordinator._correction.clear()
+    coordinator._correction.stop(0)
     await coordinator.async_refresh()
     # The hours before setup were never forecast with it, and it stops after a week.
     end = halved.times[halved.now_index] + np.timedelta64(MAX_HOURS - 1, "h")
@@ -230,6 +237,41 @@ async def test_the_model_goes_with_the_last_site(hass: HomeAssistant, installed:
     await hass.async_block_till_done()
     assert kept == [installed]
     assert list(installed.parent.iterdir()) == []
+
+
+async def test_a_download_stops_when_nothing_wants_it(
+    hass: HomeAssistant, contents: bytes, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """Otherwise it would leave the model behind after the last site had gone."""
+    asked, answer = asyncio.Event(), asyncio.Event()
+
+    async def slowly(method: str, url: Any, _data: Any) -> AiohttpClientMockResponse:
+        asked.set()
+        await answer.wait()
+        return AiohttpClientMockResponse(method, url, response=contents)
+
+    aioclient_mock.get(MODEL_URL, side_effect=slowly)
+    waiting = asyncio.create_task(async_ensure_model(hass))
+    await asked.wait()
+    await async_remove_unused_model(hass)
+    answer.set()
+    await asyncio.wait([waiting])
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert list(model_path(hass).parent.iterdir()) == []
+
+
+async def test_an_old_correction_is_dropped_within_the_hour(
+    hass: HomeAssistant, installed: Path, month: AsyncMock
+) -> None:
+    """Even when this hour's run has been and found too little to go on."""
+    with patch(f"{COORDINATOR}.correct", return_value=np.full(MAX_HOURS, 0.5)):
+        coordinator = await set_up(hass, site())
+    assert coordinator.weather_correction_now == pytest.approx(0.5)
+    coordinator.chronos_at -= MAX_CORRECTION_AGE + timedelta(minutes=1)
+    done = coordinator._corrected_for
+    await coordinator.async_refresh()
+    assert coordinator._corrected_for == done
+    assert coordinator.weather_correction_now != pytest.approx(0.5)
 
 
 async def test_hours_that_say_nothing_about_the_sky_are_unknown(

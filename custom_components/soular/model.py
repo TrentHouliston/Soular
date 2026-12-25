@@ -51,12 +51,17 @@ async def async_ensure_model(hass: HomeAssistant) -> None:
 
 
 async def async_remove_unused_model(hass: HomeAssistant, *, leaving: str | None = None) -> None:
-    """Delete the model unless a site other than the one ``leaving`` still wants it."""
+    """Delete the model, or stop fetching it, unless a site other than the one ``leaving`` still wants it."""
     if any(
         entry.data.get(CONF_CHRONOS) and entry.entry_id != leaving
         for entry in hass.config_entries.async_entries(DOMAIN)
     ):
         return
+    task = hass.data.get(_DOWNLOAD)
+    if task is not None and not task.done():
+        # Left alone it would put the file back after this.
+        task.cancel()
+        await asyncio.wait([task])
     await hass.async_add_executor_job(lambda: model_path(hass).unlink(missing_ok=True))
 
 

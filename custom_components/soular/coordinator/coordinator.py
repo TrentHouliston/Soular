@@ -209,10 +209,11 @@ class SoularCoordinator(DataUpdateCoordinator[ForecastResult]):
         """
         now = dt_util.utcnow()
         hour = int(now.timestamp()) // SECONDS_PER_HOUR
+        if self.chronos_at is not None and now - self.chronos_at > MAX_CORRECTION_AGE:
+            self._correction.stop(_present_step(now))
+            self.chronos_at = None
         if self._corrected_for == (self._weather_at, hour):
             return
-        if self.chronos_at is not None and now - self.chronos_at > MAX_CORRECTION_AGE:
-            self._correction.clear()
         if not await self.hass.async_add_executor_job(model_path(self.hass).exists):
             self._download_model(now)
             return
@@ -225,7 +226,7 @@ class SoularCoordinator(DataUpdateCoordinator[ForecastResult]):
                 levels = await async_read_history(self.hass, {self.soc_sensor}, start, now, period="hour", value="max")
                 soc = levels.get(self.soc_sensor)
             working = await self.hass.async_add_executor_job(
-                self._run_chronos, weather, history, soc, int(now.timestamp())
+                self._run_chronos, weather, history, soc, _present_step(now)
             )
         except Exception as err:  # a failed correction must not cost the forecast
             if not self.chronos_status.startswith("failed"):
@@ -246,7 +247,7 @@ class SoularCoordinator(DataUpdateCoordinator[ForecastResult]):
         factors = correct(Weights(model_path(self.hass)), hours, origin, capacity)
         if factors is None:
             return False
-        self._correction.update(hours.starts[origin : origin + factors.size], factors)
+        self._correction.update(hours.starts[origin : origin + factors.size], factors, now)
         return True
 
     def _download_model(self, now: datetime) -> None:
@@ -334,7 +335,7 @@ class SoularCoordinator(DataUpdateCoordinator[ForecastResult]):
         soc: float | None = None,
     ) -> ForecastResult:
         """Run the model. Blocking; called in an executor."""
-        start = np.datetime64(int(dt_util.utcnow().timestamp() // 300 * 300), "s")
+        start = np.datetime64(_present_step(dt_util.utcnow()), "s")
         # From local midnight, so the daily totals and the energy dashboard
         # describe the whole of today rather than only what is left of it.
         midnight = dt_util.start_of_local_day()
@@ -388,6 +389,11 @@ class SoularCoordinator(DataUpdateCoordinator[ForecastResult]):
             self.band.tick(int(dt_util.utcnow().timestamp()), total)
 
         self._bounds = self.band.bounds(day)
+
+
+def _present_step(now: datetime) -> int:
+    """Return the epoch second of the forecast's present, which is on a five-minute step."""
+    return int(now.timestamp()) // 300 * 300
 
 
 def _local_day(epoch: int) -> int:

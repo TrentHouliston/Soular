@@ -16,7 +16,7 @@ from custom_components.soular.core.residual import (
     Hours,
     correct,
 )
-from custom_components.soular.core.types import FloatArray
+from custom_components.soular.core.types import FloatArray, TimeArray
 
 HOUR = 3600
 AHEAD = 48
@@ -137,20 +137,37 @@ def test_the_output_stays_possible() -> None:
     assert high.max() <= MAX_FACTOR
 
 
+def at(*clock: float) -> TimeArray:
+    """Return instants at these hours past the epoch."""
+    return (np.array(clock) * HOUR).astype("datetime64[s]")
+
+
 def test_a_correction_is_smooth_and_only_covers_its_hours() -> None:
     """It runs between the middles of the hours, and other times keep what they would have had."""
     correction = Correction()
-    correction.update(np.array([10, 11], dtype=np.int64) * HOUR, np.array([1.0, 0.5]))
-    times = (np.array([9.5, 10.5, 11.0, 11.5, 12.5]) * HOUR).astype("datetime64[s]")
-    np.testing.assert_allclose(correction.scale(times, np.full(5, 0.9)), [0.9, 1.0, 0.75, 0.5, 0.9])
+    correction.update(np.array([10, 11], dtype=np.int64) * HOUR, np.array([1.0, 0.5]), 10 * HOUR)
+    np.testing.assert_allclose(
+        correction.scale(at(9.5, 10.5, 11.0, 11.5, 12.5), np.full(5, 0.9)), [0.9, 1.0, 0.75, 0.5, 0.9]
+    )
 
 
-def test_hours_that_have_passed_keep_their_factor() -> None:
-    """A later forecast replaces what is ahead of it and leaves the morning as it was."""
+@pytest.mark.parametrize("now", [pytest.param(2.0, id="on-the-hour"), pytest.param(2.4, id="within-an-hour")])
+def test_what_has_passed_is_never_revised(now: float) -> None:
+    """A new correction applies from now on, and leaves every moment before that exactly as it was."""
     correction = Correction()
-    correction.update(np.arange(0, 4, dtype=np.int64) * HOUR, np.full(4, 0.5))
-    correction.update(np.arange(2, 6, dtype=np.int64) * HOUR, np.full(4, 0.8))
-    times = (np.array([0.5, 1.5, 2.5, 5.5]) * HOUR).astype("datetime64[s]")
-    np.testing.assert_allclose(correction.scale(times, np.ones(4)), [0.5, 0.5, 0.8, 0.8])
-    correction.update(np.array([100], dtype=np.int64) * HOUR, np.ones(1))
-    assert len(correction) == 1
+    correction.update(np.arange(0, 6, dtype=np.int64) * HOUR, np.linspace(0.4, 0.9, 6), 0)
+    passed, ahead = at(*np.arange(0.0, now, 0.05).tolist()), at(now, 3.0, 5.0, 7.5)
+    before = correction.scale(passed, np.ones(passed.size))
+    correction.update(np.arange(2, 8, dtype=np.int64) * HOUR, np.full(6, 0.2), int(now * HOUR))
+    np.testing.assert_allclose(correction.scale(passed, np.ones(passed.size)), before, atol=1e-9)
+    np.testing.assert_allclose(correction.scale(ahead, np.ones(ahead.size)), np.full(ahead.size, 0.2))
+
+
+def test_stopping_leaves_the_past_and_nothing_ahead() -> None:
+    """An outdated correction still says how today went so far."""
+    correction = Correction()
+    correction.update(np.arange(0, 6, dtype=np.int64) * HOUR, np.full(6, 0.5), 0)
+    correction.stop(2 * HOUR)
+    np.testing.assert_allclose(correction.scale(at(1.0, 1.9, 2.0, 4.0), np.ones(4)), [0.5, 0.5, 1.0, 1.0])
+    correction.stop(5 * HOUR)
+    np.testing.assert_allclose(correction.scale(at(1.0), np.ones(1)), [1.0])

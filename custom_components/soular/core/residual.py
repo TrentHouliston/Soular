@@ -100,37 +100,41 @@ def _factors(output_w: FloatArray, physics_w: FloatArray, capacity_w: float) -> 
 
 
 class Correction:
-    """The factor for each hour, from the latest forecast that covered it.
+    """The factor at each instant, from the latest forecast that was made before it.
 
-    Hours that have passed keep the factor they were last forecast with, so the
-    elapsed part of today does not change as the day goes on.
+    What has passed keeps the factor it was last forecast with, so a new
+    correction never revises the elapsed part of today.
     """
 
     def __init__(self) -> None:
-        """Start with no hours."""
-        self._factors: dict[int, float] = {}
+        """Start with nothing covered."""
+        # Epoch seconds, ascending, and the factor at each. In between it runs straight.
+        self._times = np.empty(0, dtype=np.int64)
+        self._factors = np.empty(0)
 
-    def __len__(self) -> int:
-        """Return how many hours have a factor."""
-        return len(self._factors)
+    def update(self, starts: NDArray[np.int64], factors: FloatArray, now: int) -> None:
+        """Take each hour's factor from ``now`` on, which is in the first of the hours."""
+        self.stop(now)
+        middles = starts + SECONDS_PER_HOUR // 2
+        ahead = np.concatenate([[now], middles[middles > now], [int(starts[-1]) + SECONDS_PER_HOUR - 1]])
+        # Between the middles of the hours, so the forecast has no steps in it.
+        self._times = np.concatenate([self._times, ahead])
+        self._factors = np.concatenate([self._factors, np.interp(ahead, middles, factors)])
 
-    def update(self, starts: NDArray[np.int64], factors: FloatArray) -> None:
-        """Replace every hour from the first of ``starts`` on, and forget those over two days old."""
-        first = int(starts[0])
-        kept = {hour: value for hour, value in self._factors.items() if first - 48 * SECONDS_PER_HOUR <= hour < first}
-        self._factors = kept | dict(zip(starts.tolist(), factors.tolist(), strict=True))
-
-    def clear(self) -> None:
-        """Forget every hour."""
-        self._factors = {}
+    def stop(self, now: int) -> None:
+        """Forget everything from ``now`` on, and what is over two days old."""
+        if not self._times.size or not self._times[0] < now <= self._times[-1] + 1:
+            self._times, self._factors = np.empty(0, dtype=np.int64), np.empty(0)
+            return
+        last = float(np.interp(now - 1, self._times, self._factors))
+        kept = (self._times < now - 1) & (self._times >= now - 48 * SECONDS_PER_HOUR)
+        self._times = np.append(self._times[kept], now - 1)
+        self._factors = np.append(self._factors[kept], last)
 
     def scale(self, times: TimeArray, otherwise: FloatArray) -> FloatArray:
-        """Return the factor at each instant, or ``otherwise``'s where the hour has none."""
-        if not self._factors:
+        """Return the factor at each instant, or ``otherwise``'s where there is none."""
+        if not self._times.size:
             return otherwise
-        starts = np.array(sorted(self._factors), dtype=np.int64)
         seconds = times.astype("datetime64[s]").astype(np.int64)
-        covered = np.isin(seconds - seconds % SECONDS_PER_HOUR, starts)
-        # Between the middles of the hours, so the forecast has no steps in it.
-        smooth = np.interp(seconds, starts + SECONDS_PER_HOUR // 2, [self._factors[hour] for hour in starts.tolist()])
-        return np.where(covered, smooth, otherwise)
+        covered = (seconds >= self._times[0]) & (seconds <= self._times[-1])
+        return np.where(covered, np.interp(seconds, self._times, self._factors), otherwise)
