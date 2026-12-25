@@ -105,7 +105,9 @@ than it prevents the occasional large miss. It also supplies the
 
 - **It needs a measured-power sensor** on at least one array, with a few days of hourly
     statistics in Home Assistant. Four weeks is best, and Home Assistant keeps those for
-    good, so an existing sensor usually has them already.
+    good, so an existing sensor usually has them already. If you set a battery sensor,
+    it needs them too: an hour without a reading might have been curtailed, so it is
+    left out.
 - **It downloads 93 MB once**, from huggingface.co into `.cache/soular/` in your
     configuration folder, and removes it again when no site uses it.
 - **It runs inside Home Assistant.** Your readings stay there. A run takes about two

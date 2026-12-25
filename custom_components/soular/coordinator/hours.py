@@ -32,7 +32,8 @@ def build_hours(
     """Return every hour the weather covers, from the start of the context, and the index of the present one.
 
     ``history`` holds each sensor's hourly means and ``soc`` the battery's hourly
-    maxima, by the epoch second each hour starts. Blocking.
+    maxima, by the epoch second each hour starts, or nothing for a site without a
+    battery sensor. Blocking.
     """
     present = now - now % SECONDS_PER_HOUR
     covered = weather.times.astype("datetime64[s]").astype(np.int64)
@@ -62,11 +63,17 @@ def build_hours(
     physics = np.array([hourly(result.array(name).dc_power_w) for name in names])
     capacity = {array.name: array.dc_capacity_w for array in system.arrays}
     measured = np.full(starts.size, np.nan)
+    # A gap in the past weather reads as darkness, which would make any output look like a miss.
+    radiation = np.isfinite([weather.ghi, weather.direct_horizontal, weather.diffuse]).all(axis=0)
+    # Each is labelled with the end of its hour.
+    forecast_known = np.isin(starts + SECONDS_PER_HOUR, covered[radiation])
     for index, start in enumerate(starts[:origin].tolist()):
         readings = [history.get(power_sensors[name], {}).get(start, np.nan) for name in names]
         if (
-            np.isfinite(readings).all()
-            and not (soc is not None and soc.get(start, 0.0) >= CURTAILMENT_SOC_PCT)
+            forecast_known[index]
+            and np.isfinite(readings).all()
+            # With no reading the battery may have been full, and the output throttled.
+            and (soc is None or soc.get(start, 100.0) < CURTAILMENT_SOC_PCT)
             and not outage(readings, physics[:, index].tolist(), [capacity[name] for name in names])
         ):
             measured[index] = sum(readings)

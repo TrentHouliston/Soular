@@ -31,9 +31,16 @@ from custom_components.soular.core.band import BAND_LEADS, BandTracker, Bounds, 
 from custom_components.soular.core.mask import CURTAILMENT_SOC_PCT, outage
 from custom_components.soular.core.network import Weights
 from custom_components.soular.core.nwp import weather_from_hourly
-from custom_components.soular.core.pipeline import ArrayForecast, ForecastResult, SystemSpec, build_time_grid, forecast
+from custom_components.soular.core.pipeline import (
+    Band,
+    ForecastResult,
+    SystemSpec,
+    build_time_grid,
+    forecast,
+    scaled_ac,
+)
 from custom_components.soular.core.residual import CONTEXT_DAYS, SECONDS_PER_HOUR, Correction, correct
-from custom_components.soular.core.types import FloatArray, TimeArray
+from custom_components.soular.core.types import FloatArray
 from custom_components.soular.core.weather_bias import WeatherBias
 from custom_components.soular.model import ModelDownloadError, async_ensure_model, model_path
 from custom_components.soular.sources.open_meteo import PAST_DAYS, HourlyWeather, OpenMeteoError, fetch
@@ -103,23 +110,6 @@ class SoularCoordinator(DataUpdateCoordinator[ForecastResult]):
     def band_bounds(self) -> tuple[Bounds, ...]:
         """The P10/P90 band from the site's daily record, for today and each day after, as ratios to the forecast."""
         return self._bounds
-
-    def band_at(
-        self, times: TimeArray, midnights: tuple[np.datetime64, ...], *, total: bool = False
-    ) -> tuple[FloatArray, FloatArray]:
-        """Return P10 and P90 at each instant, as multiples of the forecast.
-
-        Chronos-3's own where it corrects the forecast, and the day's ratios
-        elsewhere. ``total`` asks for the ones that add up to a day's P10 and P90.
-        """
-        low = scale_by_day(times, midnights, tuple(bounds.low for bounds in self._bounds))
-        high = scale_by_day(times, midnights, tuple(bounds.high for bounds in self._bounds))
-        return self._correction.band(times, low, high, total=total)
-
-    def band_calibrated(self, lead: int, midnights: tuple[np.datetime64, ...]) -> bool:
-        """Whether a day's P10 and P90 come from this site's own record, by either route."""
-        end_of_day = midnights[lead + 1] - np.timedelta64(1, "s")
-        return self._correction.covers(end_of_day) or self._bounds[lead].calibrated
 
     @property
     def weather_correction_now(self) -> float:
@@ -242,7 +232,7 @@ class SoularCoordinator(DataUpdateCoordinator[ForecastResult]):
             soc = None
             if self.soc_sensor:
                 levels = await async_read_history(self.hass, {self.soc_sensor}, start, now, period="hour", value="max")
-                soc = levels.get(self.soc_sensor)
+                soc = levels.get(self.soc_sensor, {})
             working = await self.hass.async_add_executor_job(
                 self._run_chronos, weather, history, soc, _present_step(now)
             )
@@ -296,23 +286,35 @@ class SoularCoordinator(DataUpdateCoordinator[ForecastResult]):
         scale = self.weather_bias.scale(clearness, dt_util.now().date().toordinal())
         scale = self._correction.scale(result.times, scale)
         self._scale_now = float(scale[result.now_index])
-        return ForecastResult(
-            times=result.times,
-            arrays=tuple(
-                ArrayForecast(
-                    name=entry.name,
-                    dc_power_w=entry.dc_power_w * scale,
-                    ac_power_w=entry.ac_power_w * scale,
-                    poa_global=entry.poa_global,
-                    poa_beam=entry.poa_beam,
-                    cell_temperature=entry.cell_temperature,
-                    transmittance=entry.transmittance,
-                )
-                for entry in result.arrays
+        ac = scaled_ac(self.system, result, scale)
+        arrays = tuple(
+            replace(entry, dc_power_w=entry.dc_power_w * scale, ac_power_w=ac[entry.name]) for entry in result.arrays
+        )
+        site_ac = np.sum([entry.ac_power_w for entry in arrays], axis=0) if arrays else result.ac_power_w
+        return replace(result, arrays=arrays, ac_power_w=site_ac)
+
+    def _band(self, result: ForecastResult) -> Band:
+        """Work out P10 and P90: Chronos-3's own where it corrects the forecast, and the day's ratios elsewhere."""
+        today = dt_util.now().date()
+        midnights = tuple(
+            np.datetime64(int(dt_util.start_of_local_day(today + timedelta(days=lead)).timestamp()), "s")
+            for lead in range(BAND_LEADS + 1)
+        )
+        low = scale_by_day(result.times, midnights, tuple(bounds.low for bounds in self._bounds))
+        high = scale_by_day(result.times, midnights, tuple(bounds.high for bounds in self._bounds))
+
+        def power(*, total: bool) -> tuple[dict[str, FloatArray], dict[str, FloatArray]]:
+            poor, good = self._correction.band(result.times, low, high, total=total)
+            return scaled_ac(self.system, result, poor), scaled_ac(self.system, result, good)
+
+        last_seconds = [midnight - np.timedelta64(1, "s") for midnight in midnights[1:]]
+        return Band(
+            hourly=power(total=False),
+            total=power(total=True),
+            calibrated=tuple(
+                bounds.calibrated or self._correction.covers(last)
+                for bounds, last in zip(self._bounds, last_seconds, strict=True)
             ),
-            ac_power_w=result.ac_power_w * scale,
-            clearsky=result.clearsky,
-            now_index=result.now_index,
         )
 
     def _learn(
@@ -377,7 +379,8 @@ class SoularCoordinator(DataUpdateCoordinator[ForecastResult]):
 
         result = self._correct(result, clearness)
         self._track_band(result, measured or {}, soc)
-        return result
+        # Kept with the forecast it belongs to: the correction may be replaced while a sensor is read.
+        return replace(result, band=self._band(result))
 
     def _track_band(self, result: ForecastResult, measured: dict[str, float | None], soc: float | None) -> None:
         """Compare the day's output with the forecasts made for it, and refresh the band.

@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import Generator
+from dataclasses import replace
 from datetime import datetime, timedelta
 import hashlib
 from pathlib import Path
@@ -17,7 +18,12 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker, AiohttpClientMockResponse
 
 from custom_components.soular import model
-from custom_components.soular.const import CONF_BATTERY_SOC_SENSOR, CONF_CHRONOS, CONF_POWER_SENSOR
+from custom_components.soular.const import (
+    CONF_BATTERY_SOC_SENSOR,
+    CONF_CHRONOS,
+    CONF_INVERTER_AC_LIMIT,
+    CONF_POWER_SENSOR,
+)
 from custom_components.soular.coordinator.coordinator import MAX_CORRECTION_AGE
 from custom_components.soular.coordinator.hours import build_hours
 from custom_components.soular.core.residual import CONTEXT_DAYS, MAX_HOURS
@@ -302,7 +308,7 @@ async def test_an_old_correction_is_dropped_within_the_hour(
 async def test_hours_that_say_nothing_about_the_sky_are_unknown(
     hass: HomeAssistant, installed: Path, month: AsyncMock
 ) -> None:
-    """A full battery, a missing reading or a dead array leaves the hour out."""
+    """A full battery, a dead array or anything missing leaves the hour out."""
     coordinator = await set_up(hass, site())
     system, sensors = coordinator.system, coordinator.power_sensors
     now = int(dt_util.utcnow().timestamp())
@@ -317,10 +323,66 @@ async def test_hours_that_say_nothing_about_the_sky_are_unknown(
     assert whole.measured_w[noon] == pytest.approx(1500.0 * len(sensors))
 
     east = sensors["east"]
-    full, _ = build_hours(system, weather, sensors, steady, {start: 98.0}, now)
+    charge = dict.fromkeys(whole.starts.tolist(), 50.0)
+    full, _ = build_hours(system, weather, sensors, steady, charge | {start: 98.0}, now)
+    unread = {hour: value for hour, value in charge.items() if hour != start}
+    uncharged, _ = build_hours(system, weather, sensors, steady, unread, now)
+    ghi = np.where(weather.times.astype("datetime64[s]").astype(np.int64) == start + 3600, np.nan, weather.ghi)
+    unseen, _ = build_hours(system, replace(weather, ghi=ghi), sensors, steady, None, now)
     dead, _ = build_hours(system, weather, sensors, steady | {east: steady[east] | {start: 0.0}}, None, now)
     missing = {hour: value for hour, value in steady[east].items() if hour != start}
     gap, _ = build_hours(system, weather, sensors, steady | {east: missing}, None, now)
-    for hours in (full, dead, gap):
+    for hours in (full, uncharged, unseen, dead, gap):
         assert np.isnan(hours.measured_w[noon])
         assert np.isfinite(hours.measured_w[noon - 1])
+
+
+async def test_the_inverter_limit_holds(hass: HomeAssistant, installed: Path, month: AsyncMock) -> None:
+    """Neither the forecast nor its P90 promises more than the inverter can deliver."""
+    entry = site()
+    limit = 6000.0
+    limited = MockConfigEntry(
+        domain=entry.domain,
+        title=entry.title,
+        data={**entry.data, CONF_INVERTER_AC_LIMIT: limit},
+        subentries_data=[
+            {"data": dict(s.data), "subentry_type": s.subentry_type, "title": s.title, "unique_id": None}
+            for s in entry.subentries.values()
+        ],
+    )
+    factors = np.repeat([[1.2], [1.0], [2.0]], MAX_HOURS, axis=1)
+    with patch(f"{COORDINATOR}.correct", return_value=factors):
+        result = (await set_up(hass, limited)).data
+    assert result.ac_power_w.max() == pytest.approx(limit)
+    assert result.band is not None
+    low, high = (np.sum(list(power.values()), axis=0) for power in result.band.hourly)
+    assert high.max() == pytest.approx(limit)
+    assert (low <= result.ac_power_w + 1e-6).all()
+    # With twice the DC the inverter can take, a sixth less still fills it.
+    noon = int(np.argmax(np.sum([entry.dc_power_w for entry in result.arrays], axis=0)))
+    assert low[noon] == pytest.approx(limit)
+
+
+async def test_a_file_that_cannot_be_removed_is_left(hass: HomeAssistant, installed: Path, month: AsyncMock) -> None:
+    """A site that does not use the model still sets up, and says so."""
+    with (
+        patch.object(Path, "unlink", side_effect=PermissionError("read-only")),
+        patch("custom_components.soular.model._LOGGER.warning") as warned,
+    ):
+        coordinator = await set_up(hass, site(chronos=False))
+    assert coordinator.last_update_success
+    warned.assert_called_once()
+
+
+async def test_the_download_is_on_the_disk_before_it_is_used(
+    hass: HomeAssistant, contents: bytes, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """A power cut must not leave a broken file under the final name."""
+    aioclient_mock.get(MODEL_URL, content=contents)
+    with (
+        patch("custom_components.soular.model.os.fsync", side_effect=OSError("disk error")) as flushed,
+        pytest.raises(ModelDownloadError, match="disk error"),
+    ):
+        await async_ensure_model(hass)
+    assert flushed.called
+    assert not model_path(hass).exists()

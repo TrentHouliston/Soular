@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 from http import HTTPStatus
 import logging
+import os
 from pathlib import Path
 
 import aiohttp
@@ -62,7 +63,11 @@ async def async_remove_unused_model(hass: HomeAssistant, *, leaving: str | None 
         # Left alone it would put the file back after this.
         task.cancel()
         await asyncio.wait([task])
-    await hass.async_add_executor_job(lambda: model_path(hass).unlink(missing_ok=True))
+    try:
+        await hass.async_add_executor_job(lambda: model_path(hass).unlink(missing_ok=True))
+    except OSError as err:
+        # A file left behind is no reason for a site that does not need it to fail.
+        _LOGGER.warning("Could not remove Chronos-3: %s", err)
 
 
 async def _async_download(hass: HomeAssistant, path: Path) -> None:
@@ -79,6 +84,13 @@ async def _async_download(hass: HomeAssistant, path: Path) -> None:
             file.write(part)
         digest.update(part)
 
+    def finish() -> None:
+        # On the disk before it gets its name: a power cut could otherwise leave
+        # a broken file that looks complete, and so is never fetched again.
+        with partial.open("rb+") as file:
+            os.fsync(file.fileno())
+        partial.replace(path)
+
     await hass.async_add_executor_job(begin)
     try:
         async with async_get_clientsession(hass).get(MODEL_URL, timeout=_TIMEOUT) as response:
@@ -90,6 +102,6 @@ async def _async_download(hass: HomeAssistant, path: Path) -> None:
         if digest.hexdigest() != MODEL_SHA256:
             msg = "the file is damaged"
             raise ValueError(msg)
-        await hass.async_add_executor_job(partial.replace, path)
+        await hass.async_add_executor_job(finish)
     finally:
         await hass.async_add_executor_job(lambda: partial.unlink(missing_ok=True))

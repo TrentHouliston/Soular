@@ -97,7 +97,9 @@ class SoularForecastSensor(SoularSensorBase):
         bound = self.entity_description.bound
         if bound is None:
             return result.times, power
-        return result.times, power * self.coordinator.band_at(result.times, local_window(result.times).midnights)[bound]
+        if result.band is None:
+            return None
+        return result.times, result.band.hourly[bound][self._array]
 
     @property
     def available(self) -> bool:
@@ -160,21 +162,18 @@ class SoularForecastSensor(SoularSensorBase):
         day for the whole roof, which is what weather does.
         """
         lead = self.entity_description.lead
-        series = self._series
-        if lead is None or series is None:
+        result = self.coordinator.data
+        band = result.band
+        if lead is None or band is None or self._series is None:
             return None
-        times, power = series
-        window = local_window(times)
-        low, high = (
-            self.entity_description.value(times, power * ratio, window)
-            for ratio in self.coordinator.band_at(times, window.midnights, total=True)
-        )
+        window = local_window(result.times)
+        low, high = (self.entity_description.value(result.times, power[self._array], window) for power in band.total)
         if not isinstance(low, float) or not isinstance(high, float):
             return None
         return {
             "estimate10": round(low, 2),
             "estimate90": round(high, 2),
-            "band_calibrated": self.coordinator.band_calibrated(lead, window.midnights),
+            "band_calibrated": band.calibrated[lead],
         }
 
 
